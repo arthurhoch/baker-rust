@@ -143,3 +143,7 @@ View them with `cargo run -- configs --all`.
 ## Notes
 - Remote template download supports caching and `Authorization` header (same behavior as Python Baker).
 - Recipe parsing, template replacement, secret format, and command semantics mirror the original tool for compatibility.
+
+## Support the project
+
+If you find this project useful, you can support its development on [Buy Me a Coffee](https://buymeacoffee.com/arthurhoch).

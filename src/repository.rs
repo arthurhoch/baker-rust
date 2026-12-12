@@ -1,8 +1,7 @@
 use crate::logger::Logger;
 use crate::settings::Settings;
-use crate::storage::{read_json, write_bytes, write_json};
-use crate::utils::is_url;
-use chrono::Local;
+use crate::storage::{encode, read_json, write_bytes, write_json};
+use jiff::ZonedDateTime;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::error::Error;
@@ -10,6 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::PathBuf;
 use ureq::Agent;
+use url::Url;
 
 pub struct Repository<'a> {
     path: String,
@@ -20,15 +20,15 @@ pub struct Repository<'a> {
 
 impl<'a> Repository<'a> {
     pub fn new(name: &str, settings: &'a Settings) -> Result<Self, Box<dyn Error>> {
-        if !name.contains(':') {
-            return Err("Attr 'name' malformed. Use <path>:<version>".into());
-        }
-        let mut parts = name.splitn(2, ':');
-        let path = parts.next().unwrap().to_string();
-        let version = parts.next().unwrap().to_string();
+        let (path, version) = name
+            .split_once(':')
+            .filter(|(path, version)| {
+                !path.is_empty() && !version.is_empty() && !version.contains(':')
+            })
+            .ok_or("Use <path>:<version>")?;
         Ok(Self {
-            path,
-            version,
+            path: path.into(),
+            version: version.into(),
             settings,
             local_path: None,
         })
@@ -36,24 +36,29 @@ impl<'a> Repository<'a> {
 
     pub fn pull(&mut self, force: bool, logger: &Logger) -> Result<(), Box<dyn Error>> {
         let url = self.format_url()?;
-        let filename = url
-            .rsplit('/')
-            .next()
-            .ok_or("Cannot determine filename from url")?;
+        let filename = download_filename(&url)?;
         let mut index = IndexRecipe::new(&self.path, &self.version, filename, self.settings)?;
         let target = self.settings.storage_recipe.join(&index.id);
-        let file_path = download(&url, Some(target.clone()), force, self.settings, logger)?;
+        let file_path = download(&url, Some(target), force, self.settings, logger)?;
         self.local_path = Some(file_path.to_string_lossy().to_string());
         index.indexing(force)?;
         Ok(())
     }
 
-    pub fn remove(recipe_id: &str, settings: &Settings, logger: &Logger) -> Result<(), Box<dyn Error>> {
+    pub fn remove(
+        recipe_id: &str,
+        settings: &Settings,
+        logger: &Logger,
+    ) -> Result<(), Box<dyn Error>> {
         let location = &settings.storage_recipe_index;
         let mut index = read_json(location)?;
         let mut rid = recipe_id.to_string();
-        if rid.len() != 64 {
-            if let Some(found) = index.keys().find(|k| k.starts_with(recipe_id)) {
+        if rid.len() == 9 {
+            let mut matches = index.keys().filter(|k| k.starts_with(recipe_id));
+            if let Some(found) = matches.next() {
+                if matches.next().is_some() {
+                    return Err("Ambiguous recipe ID, use the full ID".into());
+                }
                 rid = found.clone();
             }
         }
@@ -66,33 +71,18 @@ impl<'a> Repository<'a> {
         Ok(())
     }
 
-    fn check_settings(&self) -> Result<(), Box<dyn Error>> {
-        if self.settings.repository.is_none() || self.settings.repository_type.is_none() {
-            return Err("REPOSITORY and REPOSITORY_TYPE must be set to download instructions".into());
-        }
-        let rtype = self.settings.repository_type.as_ref().unwrap();
-        if rtype == "custom" {
-            if self.settings.repository_custom_pattern.is_none() {
-                return Err(
-                    "REPOSITORY_CUSTOM_PATTERN must be set when REPOSITORY_TYPE is 'custom'".into(),
-                );
-            }
-        } else if rtype != "github" && rtype != "bitbucket" {
-            return Err(format!("REPOSITORY_TYPE '{}' is not supported", rtype).into());
-        }
-        Ok(())
-    }
-
-    fn format_url(&self) -> Result<String, Box<dyn Error>> {
-        self.check_settings()?;
+    fn format_url(&self) -> Result<Url, Box<dyn Error>> {
         let repository = self
             .settings
             .repository
-            .as_ref()
+            .as_deref()
             .ok_or("REPOSITORY must be set")?;
-        let ext = "cfg";
-        let rtype = self.settings.repository_type.as_ref().unwrap();
-        let pattern = match rtype.as_str() {
+        let rtype = self
+            .settings
+            .repository_type
+            .as_deref()
+            .ok_or("REPOSITORY_TYPE must be set")?;
+        let pattern = match rtype {
             "custom" => self
                 .settings
                 .repository_custom_pattern
@@ -102,18 +92,24 @@ impl<'a> Repository<'a> {
             "bitbucket" => "%(repository)s/%(path)s.%(ext)s?at=%(version)s",
             other => return Err(format!("REPOSITORY_TYPE '{}' is not supported", other).into()),
         };
-        Ok(pattern
-            .replace("%(repository)s", repository)
-            .replace("%(ext)s", ext)
-            .replace("%(path)s", &self.path)
-            .replace("%(version)s", &self.version))
+        Ok(Url::parse(
+            &pattern
+                .replace("%(repository)s", repository.trim_end_matches('/'))
+                .replace("%(ext)s", "cfg")
+                .replace("%(path)s", &self.path)
+                .replace("%(version)s", &self.version),
+        )?)
     }
 }
 
 pub struct ListRecipes;
 
 impl ListRecipes {
-    pub fn list(all_info: bool, settings: &Settings, logger: &Logger) -> Result<(), Box<dyn Error>> {
+    pub fn list(
+        all_info: bool,
+        settings: &Settings,
+        logger: &Logger,
+    ) -> Result<(), Box<dyn Error>> {
         let recipes = read_json(&settings.storage_recipe_index)?;
         let mut meta = calc_length(&recipes);
         meta.id = if all_info { 64 } else { 9 };
@@ -123,21 +119,22 @@ impl ListRecipes {
 
         for key in recipes.keys() {
             if let Some(recipe) = recipes.get(key).and_then(|v| v.as_object()) {
-                let recipe_id = &key[..std::cmp::min(id_len, key.len())];
+                let recipe_id = &key[..key.floor_char_boundary(id_len)];
                 let created = recipe
                     .get("datetime")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let created = if all_info { created.to_string() } else { created.chars().take(19).collect() };
+                let created = if all_info {
+                    created.to_string()
+                } else {
+                    created.chars().take(19).collect()
+                };
 
                 list_items.push_str(recipe_id);
                 list_items.push_str(&" ".repeat(meta.id + extra_space - recipe_id.len()));
 
                 for attr in ["remote", "version", "filename"] {
-                    let val = recipe
-                        .get(attr)
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let val = recipe.get(attr).and_then(|v| v.as_str()).unwrap_or("");
                     list_items.push_str(val);
                     list_items.push_str(&" ".repeat(meta.get(attr) + extra_space - val.len()));
                 }
@@ -152,43 +149,43 @@ impl ListRecipes {
     }
 }
 
+fn download_filename(url: &Url) -> Result<&str, Box<dyn Error>> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Expected an HTTP(S) URL".into());
+    }
+    url.path_segments()
+        .and_then(|mut parts| parts.next_back())
+        .filter(|name| !name.is_empty() && !name.contains([':', '\\']))
+        .ok_or_else(|| "Missing or invalid download filename".into())
+}
+
 pub fn download(
-    url: &str,
+    url: &Url,
     target: Option<PathBuf>,
     force: bool,
     settings: &Settings,
     logger: &Logger,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    if !is_url(url) {
-        return Err(format!("Str '{}' is not a valid url.", url).into());
-    }
-
     let storage_folder = target.unwrap_or_else(|| settings.storage_templates.clone());
-    let auth = settings
-        .repository_auth
-        .clone()
-        .unwrap_or_default()
-        .replace('\'', "");
-    let file_name = url
-        .rsplit('/')
-        .next()
-        .ok_or("Cannot determine filename from url")?;
+    let file_name = download_filename(url)?;
     let file_path = storage_folder.join(file_name);
 
     if force || !file_path.is_file() {
         fs::create_dir_all(&storage_folder)?;
         let agent = Agent::new();
-        let mut request = agent.get(url);
-        if !auth.is_empty() {
-            request = request.set("Authorization", &auth);
+        let mut request = agent.get(url.as_str());
+        if let (Some(auth), Some(repo)) = (&settings.repository_auth, &settings.repository) {
+            if Url::parse(repo)?.origin() == url.origin() {
+                request = request.set("Authorization", auth);
+            }
         }
         let response = request.call()?;
         let mut bytes = Vec::new();
         response.into_reader().read_to_end(&mut bytes)?;
         write_bytes(&file_path, &bytes)?;
-        logger.log(&format!("{} download DONE!", url));
+        logger.log(&format!("{} download DONE!", file_name));
     } else {
-        logger.log(&format!("{} from CACHE!", url));
+        logger.log(&format!("{} from CACHE!", file_name));
     }
 
     Ok(file_path)
@@ -204,8 +201,15 @@ struct IndexRecipe<'a> {
 }
 
 impl<'a> IndexRecipe<'a> {
-    fn new(remote: &'a str, version: &'a str, filename: &'a str, settings: &'a Settings) -> Result<Self, Box<dyn Error>> {
-        let id = generate_id(remote, version)?;
+    fn new(
+        remote: &'a str,
+        version: &'a str,
+        filename: &'a str,
+        settings: &'a Settings,
+    ) -> Result<Self, Box<dyn Error>> {
+        use sha2::{Digest, Sha256};
+        let input = encode(&format!("{remote}{version}"), settings.encoding)?;
+        let id = crate::utils::hex_encode(&Sha256::digest(input));
         let index = read_json(&settings.storage_recipe_index)?;
         Ok(Self {
             remote,
@@ -219,7 +223,9 @@ impl<'a> IndexRecipe<'a> {
 
     fn indexing(&mut self, update: bool) -> Result<(), Box<dyn Error>> {
         if !self.index.contains_key(&self.id) || update {
-            let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let now = ZonedDateTime::now()
+                .strftime("%Y-%m-%d %H:%M:%S%.6f")
+                .to_string();
             self.index.insert(
                 self.id.clone(),
                 json!({
@@ -233,15 +239,6 @@ impl<'a> IndexRecipe<'a> {
         }
         Ok(())
     }
-}
-
-fn generate_id(remote: &str, version: &str) -> Result<String, Box<dyn Error>> {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(remote.as_bytes());
-    hasher.update(version.as_bytes());
-    let hash = hasher.finalize();
-    Ok(crate::utils::hex_encode(&hash))
 }
 
 struct LengthMeta {
@@ -301,4 +298,22 @@ fn list_header(meta: &LengthMeta, extra_space: usize) -> String {
     header.push_str(&" ".repeat(meta.filename + extra_space - 8));
     header.push_str("CREATED \n");
     header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitbucket_query_is_not_part_of_cache_filename() {
+        let url = Url::parse("https://example.com/repo/app.cfg?at=feature/one#ref").unwrap();
+        assert_eq!(download_filename(&url).unwrap(), "app.cfg");
+        for invalid in [
+            "https://example.com/..",
+            "https://example.com/dir/",
+            "file:///local.cfg",
+        ] {
+            assert!(download_filename(&Url::parse(invalid).unwrap()).is_err());
+        }
+    }
 }

@@ -12,7 +12,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 
 pub fn hex_decode(input: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let bytes = input.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("Invalid hex string".into());
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);

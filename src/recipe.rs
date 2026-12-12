@@ -1,8 +1,8 @@
 use crate::secret::Crypto;
 use crate::settings::Settings;
-use crate::storage::{read_file, write_file};
+use crate::storage::{decode, encode};
 use crate::utils::is_url;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 
 #[derive(Debug, Clone)]
@@ -26,53 +26,75 @@ pub struct Instruction {
 #[derive(Debug, Clone)]
 pub struct Recipe {
     pub instructions: Vec<Instruction>,
-    pub case_sensitive: bool,
-    pub raw_lines: Vec<String>,
+    secret_lines: Vec<usize>,
+    lines: Vec<String>,
 }
 
-pub fn parse(file: &str, settings: &Settings, case_override: Option<bool>) -> Result<Recipe, Box<dyn Error>> {
-    let content = read_file(file)?;
-    let mut current_section: Option<String> = None;
-    let mut raw_lines: Vec<String> = Vec::new();
-    let mut partial: HashMap<String, PartialInstruction> = HashMap::new();
+pub fn parse(
+    file: &str,
+    settings: &Settings,
+    case_override: Option<bool>,
+) -> Result<Recipe, Box<dyn Error>> {
+    let content = decode(&std::fs::read(file)?, settings.encoding)?;
     let case_sensitive = case_override.unwrap_or(settings.recipe_case_sensitive);
-
-    for line in content.lines() {
-        raw_lines.push(line.to_string());
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            let name = trimmed.trim_matches(|c| c == '[' || c == ']').to_string();
-            current_section = Some(name);
-            continue;
-        }
-        if let Some((key, value)) = trimmed.split_once('=') {
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
-            if let Some(section) = &current_section {
-                let (inst_name, part) = split_section(section)?;
-                let entry = partial.entry(inst_name.to_string()).or_default();
-                entry.add_value(
-                    part,
-                    &key,
-                    &value,
-                    case_sensitive,
-                )?;
-            }
-        }
-    }
-
     let mut instructions = Vec::new();
-    for (name, partial) in partial {
-        instructions.push(partial.build(name)?);
+    let mut partial = HashMap::<&str, PartialInstruction>::new();
+    let mut order = Vec::new();
+    let mut sections = HashSet::new();
+    let mut keys = HashSet::new();
+    let mut current = None;
+    let mut secret_lines = Vec::new();
+    let lines: Vec<_> = content.split_inclusive('\n').map(str::to_string).collect();
+
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
+            continue;
+        }
+        if let Some(section) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let (name, part) = split_section(section)?;
+            if !sections.insert(section)
+                || name.is_empty()
+                || !matches!(part, "template" | "variables" | "secrets")
+            {
+                return Err(format!("Invalid or duplicate section [{section}]").into());
+            }
+            keys.clear();
+            if !partial.contains_key(name) {
+                order.push(name);
+            }
+            partial.entry(name).or_default();
+            current = Some((name, part));
+            continue;
+        }
+        let (name, part) = current.ok_or("Expected a recipe section")?;
+        let (key, value) = trimmed
+            .split_once(['=', ':'])
+            .ok_or_else(|| format!("Invalid recipe line {}", i + 1))?;
+        let key = key.trim();
+        if key.is_empty() || !keys.insert(normalize_key(key, case_sensitive)) {
+            return Err(format!("Invalid or duplicate key on line {}", i + 1).into());
+        }
+        partial
+            .entry(name)
+            .or_default()
+            .add_value(part, key, value.trim(), case_sensitive)?;
+        if part == "secrets" {
+            secret_lines.push(i);
+        }
     }
 
+    if order.is_empty() {
+        return Err("Recipe has no instructions".into());
+    }
+    // A template can read the output of an earlier instruction.
+    for name in order {
+        instructions.push(partial.remove(name).unwrap().build(name.to_string())?);
+    }
     Ok(Recipe {
         instructions,
-        case_sensitive,
-        raw_lines,
+        secret_lines,
+        lines,
     })
 }
 
@@ -132,12 +154,10 @@ impl PartialInstruction {
         if template.template.is_empty() {
             return Err(format!("Attribute template is required for [{}]", name).into());
         }
-        if is_url(&template.template) && template.path.is_none() {
-            return Err(format!(
-                "Remote template must have attribute 'path' for [{}]",
-                name
-            )
-            .into());
+        if is_url(&template.template) && template.path.as_deref().is_none_or(str::is_empty) {
+            return Err(
+                format!("Remote template must have attribute 'path' for [{}]", name).into(),
+            );
         }
 
         Ok(Instruction {
@@ -151,14 +171,9 @@ impl PartialInstruction {
 }
 
 fn split_section(section: &str) -> Result<(&str, &str), Box<dyn Error>> {
-    let mut parts = section.rsplitn(2, ':');
-    let part = parts
-        .next()
-        .ok_or("Malformed section: missing part after ':'")?;
-    let name = parts
-        .next()
-        .ok_or("Malformed section: missing instruction name")?;
-    Ok((name, part))
+    section
+        .rsplit_once(':')
+        .ok_or_else(|| "Malformed recipe section".into())
 }
 
 fn normalize_key(key: &str, case_sensitive: bool) -> String {
@@ -172,71 +187,35 @@ fn normalize_key(key: &str, case_sensitive: bool) -> String {
 pub fn decrypt_secrets(
     instructions: &mut [Instruction],
     crypto: &Crypto,
-    case_sensitive: bool,
 ) -> Result<(), Box<dyn Error>> {
     for instruction in instructions {
-        if instruction.secrets.is_empty() {
-            continue;
-        }
-        if instruction.variables.is_empty() {
-            instruction.variables = HashMap::new();
-        }
-        for (key, secret) in instruction.secrets.clone() {
-            let decrypted_value = crypto.decrypt(&secret)?;
+        for (key, secret) in &instruction.secrets {
             instruction
                 .variables
-                .insert(normalize_key(&key, case_sensitive), decrypted_value);
+                .insert(key.clone(), crypto.decrypt(secret)?);
         }
     }
     Ok(())
 }
 
-pub fn encrypt_recipe_file(path: &str, settings: &Settings, crypto: &Crypto) -> Result<(), Box<dyn Error>> {
-    let recipe = parse(path, settings, Some(true))?;
-    let mut encrypted = HashMap::new();
-    for instr in recipe.instructions {
-        if instr.secrets.is_empty() {
-            continue;
-        }
-        for (key, secret) in instr.secrets {
-            let cipher = crypto.encrypt(&secret)?;
-            let map_key = format!("{}::{}", instr.name, key);
-            encrypted.insert(map_key, cipher);
-        }
+pub fn encrypt_recipe_file(
+    path: &str,
+    settings: &Settings,
+    crypto: &Crypto,
+) -> Result<(), Box<dyn Error>> {
+    let mut recipe = parse(path, settings, Some(true))?;
+    for i in recipe.secret_lines {
+        let line = &mut recipe.lines[i];
+        let (key, value) = line.split_once(['=', ':']).unwrap();
+        let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+        *line = format!(
+            "{} = {}{}",
+            key.trim_end(),
+            crypto.encrypt(value.trim())?,
+            ending
+        );
     }
-
-    let mut output = String::new();
-    let mut current_name: Option<String> = None;
-    let mut in_secrets = false;
-
-    for line in recipe.raw_lines {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            let (name, part) = split_section(trimmed.trim_matches(|c| c == '[' || c == ']'))?;
-            current_name = Some(name.to_string());
-            in_secrets = part == "secrets";
-            output.push_str(&line);
-            output.push('\n');
-            continue;
-        }
-
-        if in_secrets {
-            if let Some((key, _)) = trimmed.split_once('=') {
-                if let Some(name) = &current_name {
-                    let map_key = format!("{}::{}", name, key.trim());
-                    if let Some(value) = encrypted.get(&map_key) {
-                        output.push_str(&format!("{} = {}\n", key.trim(), value));
-                        continue;
-                    }
-                }
-            }
-        }
-
-        output.push_str(&line);
-        output.push('\n');
-    }
-
-    write_file(path, output.trim_end_matches('\n'))?;
+    std::fs::write(path, encode(&recipe.lines.concat(), settings.encoding)?)?;
     Ok(())
 }
 

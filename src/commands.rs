@@ -1,54 +1,50 @@
-use crate::cli::{parse, Command};
+use crate::cli::{Command, Options};
 use crate::logger::Logger;
 use crate::recipe::{decrypt_secrets, encrypt_recipe_file, parse as parse_recipe};
 use crate::repository::{download, ListRecipes, Repository};
 use crate::secret::{Crypto, SecretKey};
 use crate::settings::Settings;
 use crate::template;
+use clap::{CommandFactory, Parser};
 use std::error::Error;
 
 pub fn execute_command_line(args: Vec<String>) -> Result<(), Box<dyn Error>> {
-    let mut args = args;
-    if !args.is_empty() {
-        args.remove(0); // binary name
-    }
-    let logger = Logger::new(false);
-    let options = parse(&args, &logger)?;
+    let options = Options::parse_from(args);
+    let Some(command) = options.command else {
+        Options::command().print_help()?;
+        return Ok(());
+    };
     let settings = Settings::load(options.verbose)?;
     let logger = Logger::new(settings.debug);
 
-    match options.command {
-        Command::Help => {
-            crate::cli::print_help();
-        }
-        Command::Version => {
-            println!("baker-rust {}", crate::settings::VERSION);
-        }
+    match command {
         Command::Configs { all } => {
             for (key, value) in settings.values(!all) {
-                logger.log(&format!("{}={}", key, value));
+                let display = if key == "REPOSITORY_AUTH" && settings.repository_auth.is_some() {
+                    "[redacted]"
+                } else {
+                    &value
+                };
+                logger.log(&format!("{key}={display}"));
             }
         }
-        Command::Encrypt { plantexts, file } => {
+        Command::Encrypt { plaintexts, file } => {
             let key = SecretKey::read(&settings)?;
-            let crypto = Crypto::new(key);
+            let crypto = Crypto::new(key, settings.encoding);
             if let Some(path) = file {
                 encrypt_recipe_file(&path, &settings, &crypto)?;
                 logger.log("Secrets encrypted in recipe file");
-            } else if !plantexts.is_empty() {
-                for text in plantexts {
+            } else {
+                for text in plaintexts {
                     let cipher = crypto.encrypt(&text)?;
                     logger.log(&format!("{} {}", text, cipher));
                 }
-            } else {
-                return Err("encrypt expected at least one argument".into());
             }
         }
         Command::GenKey { keypass } => {
-            let stored = SecretKey::generate(&keypass, &settings)?;
+            SecretKey::generate(&keypass, &settings)?;
             logger.log(&format!(
-                "Generated secret key '{}' and saved at '{}'",
-                stored,
+                "Saved secret key at '{}'",
                 settings.storage_key_path.display()
             ));
         }
@@ -79,14 +75,14 @@ pub fn execute_command_line(args: Vec<String>) -> Result<(), Box<dyn Error>> {
 
             if recipe.instructions.iter().any(|i| !i.secrets.is_empty()) {
                 let key = SecretKey::read(&settings)?;
-                let crypto = Crypto::new(key);
-                decrypt_secrets(&mut recipe.instructions, &crypto, recipe.case_sensitive)?;
+                let crypto = Crypto::new(key, settings.encoding);
+                decrypt_secrets(&mut recipe.instructions, &crypto)?;
             }
 
             for instruction in recipe.instructions.iter_mut() {
                 if instruction.is_remote {
                     let downloaded = download(
-                        &instruction.template.template,
+                        &url::Url::parse(&instruction.template.template)?,
                         None,
                         force,
                         &settings,

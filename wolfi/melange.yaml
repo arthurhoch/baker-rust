@@ -23,7 +23,7 @@ environment:
 
 pipeline:
   - runs: |
-      cargo build --release
+      cargo build --release --locked
   - runs: |
       BIN="$(find target -type f -path '*/release/baker-rust' | head -n1)"
       if [ -z "$BIN" ]; then

@@ -1,33 +1,27 @@
 #!/bin/sh
-set -euo pipefail
-
-# Build an Alpine package locally and produce a signed repo under ~/packages
-# Requires: run on Alpine with root privileges (or a user in abuild group).
-
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT_DIR"
-
-PKGNAME="baker-rust"
-PKGVER="$(grep '^version' Cargo.toml | head -n1 | cut -d'=' -f2 | tr -d ' \"')"
-TARBALL="$PKGNAME-$PKGVER.tar.gz"
-
-echo "==> Preparing build environment"
-apk add --no-cache alpine-sdk cargo git doas
-
+# Run in Alpine as root from a clean checkout. Build in an isolated directory.
+set -eu
+apk add --no-cache alpine-sdk cargo doas openssl
 if ! id builder >/dev/null 2>&1; then
-	adduser -D builder
-	addgroup builder abuild
+    adduser -D builder
+    addgroup builder abuild
 fi
-
-if [ ! -d /home/builder/.abuild ]; then
-	su builder -c 'abuild-keygen -a -n -q'
-	install -m644 /home/builder/.abuild/*.pub /etc/apk/keys/
+key=/home/builder/.abuild/packager.rsa
+mkdir -p /home/builder/.abuild
+if [ -f /signing.rsa ]; then
+    install -m600 /signing.rsa "$key"
+elif [ ! -f "$key" ]; then
+    openssl genrsa -out "$key" 4096
 fi
-
-echo "==> Creating source tarball $TARBALL"
-git archive --format=tar.gz --output "/tmp/$TARBALL" --prefix="$PKGNAME-$PKGVER/" HEAD
-
-echo "==> Running abuild"
-su builder -c "cd '$ROOT_DIR'; cp /tmp/$TARBALL ..; abuild checksum; abuild -r"
-
-echo "==> Done. Packages and APKINDEX available under ~/packages/<arch>/"
+openssl rsa -in "$key" -pubout -out "$key.pub"
+chown -R builder:abuild /home/builder/.abuild
+install -m644 "$key.pub" /etc/apk/keys/
+version=$(sed -n 's/^pkgver=//p' APKBUILD)
+dir=$(mktemp -d)
+mkdir -p "$dir/baker-rust/baker-rust"
+cp APKBUILD "$dir/baker-rust/baker-rust/"
+tar -czf "$dir/baker-rust/baker-rust/baker-rust-$version.tar.gz" \
+    Cargo.toml Cargo.lock src tests examples README.md LICENSE
+chown -R builder:abuild "$dir"
+su builder -c "set -e; cd $dir/baker-rust/baker-rust; export PACKAGER_PRIVKEY=$key; abuild checksum; abuild -r"
+echo "Packages in /home/builder/packages/baker-rust/$(apk --print-arch)"

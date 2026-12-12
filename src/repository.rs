@@ -150,8 +150,8 @@ impl ListRecipes {
 }
 
 fn download_filename(url: &Url) -> Result<&str, Box<dyn Error>> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err("Expected an HTTP(S) URL".into());
+    if !matches!(url.scheme(), "http" | "https" | "ftp" | "ftps") {
+        return Err("Expected an HTTP(S) or FTP(S) URL".into());
     }
     url.path_segments()
         .and_then(|mut parts| parts.next_back())
@@ -172,16 +172,43 @@ pub fn download(
 
     if force || !file_path.is_file() {
         fs::create_dir_all(&storage_folder)?;
-        let agent = Agent::new();
-        let mut request = agent.get(url.as_str());
-        if let (Some(auth), Some(repo)) = (&settings.repository_auth, &settings.repository) {
-            if Url::parse(repo)?.origin() == url.origin() {
-                request = request.set("Authorization", auth);
+        let bytes = if matches!(url.scheme(), "ftp" | "ftps") {
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err("Only anonymous FTP downloads are supported".into());
             }
-        }
-        let response = request.call()?;
-        let mut bytes = Vec::new();
-        response.into_reader().read_to_end(&mut bytes)?;
+            let output = std::process::Command::new("curl")
+                .args([
+                    "-q",
+                    "--silent",
+                    "--fail",
+                    "--globoff",
+                    "--ftp-skip-pasv-ip",
+                    "--proto",
+                    "=ftp,ftps",
+                    "--max-time",
+                    "120",
+                    "--url",
+                    url.as_str(),
+                ])
+                .output()
+                .map_err(|e| format!("FTP requires curl: {e}"))?;
+            if !output.status.success() {
+                return Err(format!("FTP download failed ({})", output.status).into());
+            }
+            output.stdout
+        } else {
+            let agent = Agent::new();
+            let mut request = agent.get(url.as_str());
+            if let (Some(auth), Some(repo)) = (&settings.repository_auth, &settings.repository) {
+                if Url::parse(repo)?.origin() == url.origin() {
+                    request = request.set("Authorization", auth);
+                }
+            }
+            let response = request.call()?;
+            let mut bytes = Vec::new();
+            response.into_reader().read_to_end(&mut bytes)?;
+            bytes
+        };
         write_bytes(&file_path, &bytes)?;
         logger.log(&format!("{} download DONE!", file_name));
     } else {

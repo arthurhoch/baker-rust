@@ -131,3 +131,34 @@ fn encrypt_file_preserves_comments_and_line_endings() {
     }
     fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn ini_defaults_interpolation_and_multiline_secrets() {
+    let home = std::env::temp_dir().join(format!("baker-ini-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    let path = home.join("example.cfg");
+    fs::write(home.join("msg.tpl"), "{{ text }}\n{{ password }}").unwrap();
+    let recipe = "[DEFAULT]\nregion=br\n[app:template]\ntemplate=msg.tpl\n[app:variables]\ntext=%(host)s\n  100%%\nhost=%(region)s.example\n[app:secrets]\npassword=line1\n  line2\n";
+    fs::write(&path, recipe).unwrap();
+    assert!(baker(&home, &["genkey", "test"]).status.success());
+    assert!(baker(&home, &["encrypt", "--file", "example.cfg"])
+        .status
+        .success());
+    assert!(!fs::read_to_string(&path).unwrap().contains("line2"));
+    assert!(baker(&home, &["run", "--path", "example.cfg"])
+        .status
+        .success());
+    assert_eq!(
+        fs::read_to_string(home.join("msg")).unwrap(),
+        "br.example\n100%\nline1\nline2"
+    );
+    for invalid in ["%(missing)s", "%(text)s"] {
+        let bad = recipe.replace("%(host)s", invalid);
+        fs::write(&path, &bad).unwrap();
+        assert!(!baker(&home, &["encrypt", "--file", "example.cfg"])
+            .status
+            .success());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bad);
+    }
+    fs::remove_dir_all(home).unwrap();
+}

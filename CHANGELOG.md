@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- Update AES, EAX and SHA-2 together and use the operating system's random source through EAX. Existing BakerCM keys and encrypted recipes keep their format.
+- Group future RustCrypto updates in Dependabot and update the CI installer.
+- Verify that modified ciphertext is rejected.
+
+Like 0.2.0, the prebuilt CLI runs without Python. Minimal containers and CI jobs can render templates without installing an interpreter or downloading Python packages.
+
 ## 0.2.0
 
 Baker Rust renders configuration files without Python. Use it in minimal

@@ -12,7 +12,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 
 pub fn hex_decode(input: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let bytes = input.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err("Invalid hex string".into());
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -36,7 +36,11 @@ fn from_hex(byte: u8) -> Result<u8, Box<dyn Error>> {
 }
 
 pub fn is_url(value: &str) -> bool {
-    value.starts_with("http://") || value.starts_with("https://")
+    value.split_once("://").is_some_and(|(scheme, _)| {
+        ["http", "https", "ftp", "ftps"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    })
 }
 
 #[cfg(test)]
@@ -61,7 +65,9 @@ mod tests {
     fn detects_urls() {
         assert!(is_url("http://example.com/x"));
         assert!(is_url("https://example.com/x"));
-        assert!(!is_url("ftp://example.com/x"));
+        assert!(is_url("ftp://example.com/x"));
+        assert!(is_url("FTPS://example.com/x"));
+        assert!(!is_url("file:///etc/example"));
         assert!(!is_url("/tmp/file"));
     }
 }

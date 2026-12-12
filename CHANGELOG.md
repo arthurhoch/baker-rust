@@ -1,0 +1,23 @@
+# Changelog
+
+## 0.2.0
+
+Baker Rust renders configuration files without Python. Use it in minimal
+containers where installing Python is impractical, or in CI jobs where template
+rendering would be the only Python step. A prebuilt binary lets the job skip
+interpreter setup, virtual environment creation and pip downloads.
+
+- Install signed Alpine and Wolfi APKs on x86_64 and ARM64, including Chainguard wolfi-base.
+- Run instructions in recipe order, apply Unix ownership and permissions, and preserve escaped placeholders.
+- Read INI defaults, interpolated variables and indented multiline values.
+- Support anonymous FTP and FTPS through optional curl and keep HTTP credentials scoped to the configured origin.
+- Read existing BakerCM AES-EAX secrets and honor the configured encoding.
+- Show per-command help and reject malformed recipes, invalid arguments and corrupt ciphertext.
+
+Scripts that parse genkey or configs output should read their own credentials
+instead. These commands now hide keys and authorization headers. Inline
+encryption still echoes the input for BakerCM compatibility.
+
+## 0.1.0
+
+Initial Rust CLI and x86_64 package repositories.

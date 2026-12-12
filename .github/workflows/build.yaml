@@ -1,0 +1,91 @@
+name: Build packages
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x64, binary: target/release/baker-rust }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64, binary: target/release/baker-rust }
+          - { runner: macos-15-intel, platform: macos-x64, binary: target/release/baker-rust }
+          - { runner: macos-15, platform: macos-arm64, binary: target/release/baker-rust }
+          - { runner: windows-2025, platform: windows-x64, target: x86_64-pc-windows-msvc, binary: target/x86_64-pc-windows-msvc/release/baker-rust.exe }
+          - { runner: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc, binary: target/aarch64-pc-windows-msvc/release/baker-rust.exe }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Activate pinned toolchain
+        run: rustup show
+      - name: Link the Windows C runtime statically
+        if: runner.os == 'Windows'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          printf 'CARGO_BUILD_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
+          printf 'RUSTFLAGS=-C target-feature=+crt-static\n' >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: rust-${{ matrix.platform }}-
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --all-targets --locked
+      - name: Release build
+        run: cargo build --release --locked
+      - name: Test the packaged CLI
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          package="dist/baker-rust-$PLATFORM"
+          mkdir -p "$package"
+          cp "$BINARY" README.md LICENSE "$package/"
+          cp -R examples "$package/"
+          "$BINARY" --version
+          "$BINARY" run --help
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export PACKAGE_DIR="$package"
+            export ARCHIVE_PATH="$package.zip"
+            # PowerShell expands these environment variables, not Bash.
+            # shellcheck disable=SC2016
+            pwsh -NoProfile -Command 'Compress-Archive -Path $env:PACKAGE_DIR -DestinationPath $env:ARCHIVE_PATH'
+          else
+            tar -czf "$package.tar.gz" -C dist "baker-rust-$PLATFORM"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baker-rust-${{ matrix.platform }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

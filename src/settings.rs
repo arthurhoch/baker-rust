@@ -1,15 +1,14 @@
+use encoding_rs::{Encoding, UTF_8};
 use std::collections::HashMap;
 use std::env;
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
 
-pub const VERSION: &str = "0.1.0";
-
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub debug: bool,
-    pub encoding: String,
+    pub encoding: &'static Encoding,
     pub recipe_case_sensitive: bool,
     pub repository: Option<String>,
     pub repository_type: Option<String>,
@@ -31,7 +30,7 @@ impl Settings {
         let bakerc_path = home.join(".bakerc");
         let mut values = Settings {
             debug: verbose,
-            encoding: "utf-8".to_string(),
+            encoding: UTF_8,
             recipe_case_sensitive: false,
             repository: None,
             repository_type: None,
@@ -50,38 +49,49 @@ impl Settings {
             let content = std::fs::read_to_string(&bakerc_path)?;
             for line in content.lines() {
                 let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
+                if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
                     continue;
                 }
-                if let Some((key, value)) = trimmed.split_once('=') {
-                    let key = key.trim().to_uppercase();
-                    let val = value.trim();
-                    values.custom_overrides.insert(key.clone(), val.to_string());
-                    match key.as_str() {
-                        "DEBUG" => values.debug = parse_bool(val).unwrap_or(verbose),
-                        "ENCODING" => values.encoding = val.to_string(),
-                        "RECIPE_CASE_SENSITIVE" => {
-                            values.recipe_case_sensitive = parse_bool(val).unwrap_or(false)
-                        }
-                        "REPOSITORY" => values.repository = Some(val.to_string()),
-                        "REPOSITORY_TYPE" => values.repository_type = Some(val.to_string()),
-                        "REPOSITORY_AUTH" => values.repository_auth = Some(val.to_string()),
-                        "REPOSITORY_CUSTOM_PATTERN" => {
-                            values.repository_custom_pattern = Some(val.to_string())
-                        }
-                        "STORAGE_RECIPE" => values.storage_recipe = PathBuf::from(val),
-                        "STORAGE_RECIPE_INDEX" => values.storage_recipe_index = PathBuf::from(val),
-                        "STORAGE_RECIPE_META" => values.storage_recipe_meta = PathBuf::from(val),
-                        "STORAGE_KEY_PATH" => values.storage_key_path = PathBuf::from(val),
-                        "STORAGE_TEMPLATES" => values.storage_templates = PathBuf::from(val),
-                        "TEMPLATE_EXT" => {
-                            values.template_ext = match val.to_lowercase().as_str() {
-                                "none" => None,
-                                other => Some(other.to_string()),
-                            }
-                        }
-                        _ => {}
+                let (key, value) = trimmed
+                    .split_once('=')
+                    .ok_or("Expected KEY=VALUE in .bakerc")?;
+                let key = key.trim().to_uppercase();
+                let val = setting_value(value.trim())?;
+                values.custom_overrides.insert(key.clone(), val.to_string());
+                let path = || {
+                    val.strip_prefix("~/")
+                        .map_or_else(|| PathBuf::from(val), |suffix| home.join(suffix))
+                };
+                let optional = || {
+                    (!val.is_empty() && !val.eq_ignore_ascii_case("none")).then(|| val.to_owned())
+                };
+                match key.as_str() {
+                    "DEBUG" => values.debug = verbose || parse_bool(val).ok_or("Invalid DEBUG")?,
+                    "ENCODING" => {
+                        let label = if val.eq_ignore_ascii_case("latin-1") {
+                            "iso-8859-1"
+                        } else {
+                            val
+                        };
+                        values.encoding = Encoding::for_label_no_replacement(label.as_bytes())
+                            .filter(|e| e.is_ascii_compatible())
+                            .ok_or("Unsupported ENCODING")?
                     }
+                    "RECIPE_CASE_SENSITIVE" => {
+                        values.recipe_case_sensitive =
+                            parse_bool(val).ok_or("Invalid RECIPE_CASE_SENSITIVE")?
+                    }
+                    "REPOSITORY" => values.repository = optional(),
+                    "REPOSITORY_TYPE" => values.repository_type = optional(),
+                    "REPOSITORY_AUTH" => values.repository_auth = optional(),
+                    "REPOSITORY_CUSTOM_PATTERN" => values.repository_custom_pattern = optional(),
+                    "STORAGE_RECIPE" => values.storage_recipe = path(),
+                    "STORAGE_RECIPE_INDEX" => values.storage_recipe_index = path(),
+                    "STORAGE_RECIPE_META" => values.storage_recipe_meta = path(),
+                    "STORAGE_KEY_PATH" => values.storage_key_path = path(),
+                    "STORAGE_TEMPLATES" => values.storage_templates = path(),
+                    "TEMPLATE_EXT" => values.template_ext = optional(),
+                    _ => return Err(format!("Unsupported setting '{key}' in .bakerc").into()),
                 }
             }
         }
@@ -99,15 +109,31 @@ impl Settings {
         }
 
         vec![
-            ("DEBUG".to_string(), self.debug.to_string()),
-            ("ENCODING".to_string(), self.encoding.clone()),
+            (
+                "DEBUG".to_string(),
+                if self.debug { "True" } else { "False" }.into(),
+            ),
+            (
+                "ENCODING".to_string(),
+                self.custom_overrides
+                    .get("ENCODING")
+                    .cloned()
+                    .unwrap_or_else(|| "utf-8".into()),
+            ),
             (
                 "RECIPE_CASE_SENSITIVE".to_string(),
-                self.recipe_case_sensitive.to_string(),
+                if self.recipe_case_sensitive {
+                    "True"
+                } else {
+                    "False"
+                }
+                .into(),
             ),
             (
                 "REPOSITORY".to_string(),
-                self.repository.clone().unwrap_or_else(|| "None".to_string()),
+                self.repository
+                    .clone()
+                    .unwrap_or_else(|| "None".to_string()),
             ),
             (
                 "REPOSITORY_TYPE".to_string(),
@@ -155,6 +181,20 @@ impl Settings {
             ),
         ]
     }
+}
+
+fn setting_value(value: &str) -> Result<&str, Box<dyn Error>> {
+    if let Some(quote) = value.chars().next().filter(|c| matches!(c, '\'' | '"')) {
+        let (value, rest) = value[1..]
+            .rsplit_once(quote)
+            .ok_or("Unclosed quote in .bakerc")?;
+        let rest = rest.trim_start();
+        if !rest.is_empty() && !rest.starts_with(['#', ';']) {
+            return Err("Unexpected text after quoted setting".into());
+        }
+        return Ok(value);
+    }
+    Ok(value.split_once(" #").map_or(value, |(v, _)| v.trim_end()))
 }
 
 fn parse_bool(value: &str) -> Option<bool> {

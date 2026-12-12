@@ -9,6 +9,8 @@ updates:
       timezone: America/Sao_Paulo
     open-pull-requests-limit: 5
     groups:
+      rustcrypto:
+        patterns: ["aes", "eax", "sha2"]
       rust-dependencies:
         update-types: [minor, patch]
     commit-message:

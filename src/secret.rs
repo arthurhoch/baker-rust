@@ -2,10 +2,9 @@ use crate::settings::Settings;
 use crate::storage::{decode, encode};
 use crate::utils::{hex_decode, hex_encode};
 use aes::Aes256;
-use eax::aead::{AeadCore, AeadInPlace, KeyInit};
-use eax::Eax;
+use eax::aead::{AeadInOut, Generate, KeyInit};
+use eax::{Eax, Nonce};
 use encoding_rs::Encoding;
-use rand_core::OsRng;
 use sha2::{Digest, Sha256};
 use std::error::Error;
 use std::fs;
@@ -66,10 +65,10 @@ impl Crypto {
     pub fn encrypt(&self, raw: &str) -> Result<String, Box<dyn Error>> {
         let cipher = Eax::<Aes256>::new_from_slice(&self.key)
             .map_err(|e| format!("cipher init: {:?}", e))?;
-        let nonce = Eax::<Aes256>::generate_nonce(&mut OsRng);
+        let nonce = Nonce::try_generate().map_err(|e| format!("nonce generation: {e}"))?;
         let mut buffer = encode(raw, self.encoding)?;
         let tag = cipher
-            .encrypt_in_place_detached(&nonce, b"", &mut buffer)
+            .encrypt_inout_detached(&nonce, b"", buffer.as_mut_slice().into())
             .map_err(|e| format!("encrypt error: {:?}", e))?;
         Ok(format!(
             "{}\\{}\\{}",
@@ -98,11 +97,11 @@ impl Crypto {
         let cipher = Eax::<Aes256>::new_from_slice(&self.key)
             .map_err(|e| format!("cipher init: {:?}", e))?;
         cipher
-            .decrypt_in_place_detached(
-                nonce.as_slice().into(),
+            .decrypt_inout_detached(
+                nonce.as_slice().try_into()?,
                 b"",
-                &mut data,
-                tag.as_slice().into(),
+                data.as_mut_slice().into(),
+                tag.as_slice().try_into()?,
             )
             .map_err(|e| format!("decrypt error: {:?}", e))?;
         Ok(decode(&data, self.encoding)?)
@@ -115,12 +114,16 @@ mod tests {
 
     #[test]
     fn encrypt_decrypt_round_trip() {
-        let key = Eax::<Aes256>::generate_key(&mut OsRng).to_vec();
+        let key = eax::aead::Key::<Eax<Aes256>>::generate().to_vec();
         let crypto = Crypto::new(key, encoding_rs::UTF_8);
         let plain = "secret-text";
         let enc = crypto.encrypt(plain).unwrap();
         let dec = crypto.decrypt(&enc).unwrap();
         assert_eq!(dec, plain);
+        let (prefix, ciphertext) = enc.rsplit_once('\\').unwrap();
+        assert!(crypto
+            .decrypt(&format!("{prefix}\\{ciphertext}00"))
+            .is_err());
         assert!(crypto.decrypt(r"00\00\00").is_err());
         assert!(crypto.decrypt(&format!("{enc}\\extra")).is_err());
     }

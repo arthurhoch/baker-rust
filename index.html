@@ -1,32 +1,35 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <title>baker-rust APK repo</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Baker Rust packages</title>
+  <style>
+    body{max-width:48rem;margin:4rem auto;padding:0 1rem;font:1.1rem/1.55 system-ui;color:#172331}
+    pre{padding:1rem;overflow:auto;background:#f1f5f8}a{color:#125691}td,th{padding:.5rem 1.5rem .5rem 0;text-align:left}
+  </style>
 </head>
 <body>
-  <h1>baker-rust packages</h1>
-  <p><strong>Based on</strong> the original Python BakerCM (<a href="https://pypi.org/project/bakercm/">PyPI</a>). We ran into installation issues with the PyPI package in some environments, so baker-rust reimplements the same behavior as a single self-contained binary to simplify installs anywhere.</p>
-  <p><strong>What this is:</strong> a Rust reimplementation of BakerCM that ships as a single binary, with APK repositories for Alpine and Wolfi ready for direct install.</p>
-  <p><strong>Why:</strong> the original PyPI package had install issues in some environments; this binary keeps the same recipe/template semantics and secret format, but is easier to deploy.</p>
-  <p>Alpine repo root: <a href="https://arthurhoch.github.io/baker-rust/alpine/baker-rust/x86_64/">alpine/baker-rust/x86_64/</a></p>
-  <p>Wolfi repo root: <a href="https://arthurhoch.github.io/baker-rust/wolfi/baker-rust/x86_64/">wolfi/baker-rust/x86_64/</a></p>
-  <p>Project source (GitHub): <a href="https://github.com/arthurhoch/baker-rust">https://github.com/arthurhoch/baker-rust</a></p>
-  <ul>
-    <li>Alpine: <a href="https://arthurhoch.github.io/baker-rust/alpine/baker-rust/x86_64/APKINDEX.tar.gz">APKINDEX.tar.gz</a> | <a href="https://arthurhoch.github.io/baker-rust/alpine/baker-rust/x86_64/packager.rsa.pub">packager.rsa.pub</a></li>
-    <li>Wolfi: <a href="https://arthurhoch.github.io/baker-rust/wolfi/baker-rust/x86_64/APKINDEX.tar.gz">APKINDEX.tar.gz</a> | <a href="https://arthurhoch.github.io/baker-rust/wolfi/baker-rust/x86_64/melange.rsa.pub">melange.rsa.pub</a></li>
-  </ul>
-  <h2>Use in Alpine</h2>
-  <pre>echo "https://arthurhoch.github.io/baker-rust/alpine/baker-rust" | sudo tee -a /etc/apk/repositories
-sudo wget -O /etc/apk/keys/packager.rsa.pub https://arthurhoch.github.io/baker-rust/alpine/baker-rust/x86_64/packager.rsa.pub
-sudo apk update
-sudo apk add baker-rust</pre>
-  <h2>Use in Wolfi (wolfi-dev)</h2>
-  <pre>echo "https://arthurhoch.github.io/baker-rust/wolfi/baker-rust" | sudo tee -a /etc/apk/repositories
-sudo wget -O /etc/apk/keys/melange.rsa.pub https://arthurhoch.github.io/baker-rust/wolfi/baker-rust/x86_64/melange.rsa.pub
-sudo apk update
-sudo apk add baker-rust</pre>
-  <p>Note: the repo path includes the architecture subfolder. Directory listings under <code>alpine/baker-rust/x86_64/</code> and <code>wolfi/baker-rust/x86_64/</code> serve index pages and keys per architecture.</p>
-  <p><a href="https://buymeacoffee.com/arthurhoch" rel="noreferrer">Buy Me a Coffee</a></p>
+  <h1>Baker Rust packages</h1>
+  <p>Render BakerCM recipes without Python. A prebuilt binary lets CI jobs and minimal containers skip interpreter setup and Python package downloads.</p>
+  <h2>Install with APK</h2>
+  <p>Use the project repository for your distribution. APK selects the architecture automatically. Run as root with the <a href="https://github.com/arthurhoch/baker-rust/blob/main/root-69263073.rsa.pub">project signing key</a> in the current directory.</p>
+  <h3>Alpine</h3>
+  <pre>cp root-69263073.rsa.pub /etc/apk/keys/packager.rsa.pub
+echo https://arthurhoch.github.io/baker-rust/alpine/baker-rust >> /etc/apk/repositories
+apk add --no-cache baker-rust
+baker-rust --version</pre>
+  <h3>Wolfi and Chainguard wolfi-base</h3>
+  <pre>cp root-69263073.rsa.pub /etc/apk/keys/melange.rsa.pub
+echo https://arthurhoch.github.io/baker-rust/wolfi/baker-rust >> /etc/apk/repositories
+apk add --no-cache baker-rust
+baker-rust --version</pre>
+  <h2>Signed repositories</h2>
+  <table>
+    <tr><th>Distribution</th><th>AMD64</th><th>ARM64</th></tr>
+    <tr><td>Alpine</td><td><a href="alpine/baker-rust/x86_64/">x86_64</a></td><td><a href="alpine/baker-rust/aarch64/">aarch64</a></td></tr>
+    <tr><td>Wolfi</td><td><a href="wolfi/baker-rust/x86_64/">x86_64</a></td><td><a href="wolfi/baker-rust/aarch64/">aarch64</a></td></tr>
+  </table>
+  <p><a href="https://github.com/arthurhoch/baker-rust">Source and documentation</a> · <a href="https://github.com/arthurhoch/baker-rust/releases/latest">Releases</a> · <a href="https://pypi.org/project/bakercm/">Original BakerCM</a> · <a href="https://buymeacoffee.com/arthurhoch">Buy Me a Coffee</a></p>
 </body>
 </html>

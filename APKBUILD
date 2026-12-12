@@ -1,6 +1,6 @@
 # Maintainer: Arthur Hoch <arthur.j.h96@gmail.com>
 pkgname=baker-rust
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=0
 pkgdesc="Rust implementation of BakerCM"
 url="https://github.com/arthurhoch/baker-rust"

@@ -1,4 +1,1 @@
 * text=auto eol=lf
-
-# Preserve the upstream license verbatim, including its trailing space.
-.agents/skills/rust-async-patterns/LICENSE.upstream -text whitespace=-blank-at-eol

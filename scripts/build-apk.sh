@@ -23,5 +23,5 @@ cp APKBUILD "$dir/baker-rust/baker-rust/"
 tar -czf "$dir/baker-rust/baker-rust/baker-rust-$version.tar.gz" \
     Cargo.toml Cargo.lock src tests examples README.md LICENSE
 chown -R builder:abuild "$dir"
-su builder -c "set -e; cd $dir/baker-rust/baker-rust; export PACKAGER_PRIVKEY=$key; abuild checksum; abuild -r"
+su builder -c "set -e; cd $dir/baker-rust/baker-rust; export PACKAGER_PRIVKEY=$key; abuild checksum; abuild -P /home/builder/packages -r"
 echo "Packages in /home/builder/packages/baker-rust/$(apk --print-arch)"

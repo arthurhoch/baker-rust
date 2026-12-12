@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn encrypt_decrypt_round_trip() {
-        let key = vec![1u8; 32];
+        let key = Eax::<Aes256>::generate_key(&mut OsRng).to_vec();
         let crypto = Crypto::new(key, encoding_rs::UTF_8);
         let plain = "secret-text";
         let enc = crypto.encrypt(plain).unwrap();

@@ -9,7 +9,7 @@ readme = "README.md"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-aes = "0.8"
+aes = "0.9"
 eax = "0.5"
 sha2 = "0.10"
 rand_core = "0.6"

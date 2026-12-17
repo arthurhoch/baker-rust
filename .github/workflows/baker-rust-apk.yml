@@ -89,6 +89,18 @@ jobs:
           path: publish
           if-no-files-found: error
 
+  package-check:
+    name: APK tests passed
+    if: always() && github.event_name == 'pull_request'
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require both distributions on both architectures
+        env:
+          RESULT: ${{ needs.packages.result }}
+        run: test "$RESULT" = success
+
   prepare:
     if: startsWith(github.ref, 'refs/tags/')
     needs: packages

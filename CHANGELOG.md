@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2
+
+- Enable automatic merging for Dependabot updates to Cargo dependencies and GitHub Actions after the required checks pass.
+- Require signed Alpine and Wolfi package tests on x86_64 and ARM64 before merging.
+- Update CodeQL and the installer used for dependency audits.
+- Build and test the macOS ARM64 binary on macOS 26.
+
+This maintenance release keeps the same CLI and recipe format. The prebuilt packages run without Python, so CI jobs can skip interpreter setup and pip downloads.
+
 ## 0.2.1
 
 - Update AES, EAX and SHA-2 together and use the operating system's random source through EAX. Existing BakerCM keys and encrypted recipes keep their format.

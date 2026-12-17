@@ -1,0 +1,41 @@
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (startsWith(github.event.workflow_run.head_branch, 'dependabot/cargo/') ||
+       startsWith(github.event.workflow_run.head_branch, 'dependabot/github_actions/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Never check out PR code in this privileged workflow.
+      - name: Enable auto-merge for the tested Dependabot commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api --method GET "repos/$GH_REPO/pulls" -f state=open -f base=main \
+            -f head="${GH_REPO%/*}:$BRANCH" | jq -r '
+              .[] | select(.user.login == "dependabot[bot]" and .draft == false
+                and .head.repo.full_name == env.GH_REPO and .head.sha == env.SHA)
+              | .number')
+          if [ -n "$pr" ]; then
+            gh pr merge "$pr" --auto --merge --match-head-commit "$SHA"
+          fi

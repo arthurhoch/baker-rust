@@ -27,7 +27,7 @@ jobs:
           - { runner: ubuntu-24.04, platform: linux-x64, binary: target/release/baker-rust }
           - { runner: ubuntu-24.04-arm, platform: linux-arm64, binary: target/release/baker-rust }
           - { runner: macos-15-intel, platform: macos-x64, binary: target/release/baker-rust }
-          - { runner: macos-15, platform: macos-arm64, binary: target/release/baker-rust }
+          - { runner: macos-26, platform: macos-arm64, binary: target/release/baker-rust }
           - { runner: windows-2025, platform: windows-x64, target: x86_64-pc-windows-msvc, binary: target/x86_64-pc-windows-msvc/release/baker-rust.exe }
           - { runner: windows-11-arm, platform: windows-arm64, target: aarch64-pc-windows-msvc, binary: target/aarch64-pc-windows-msvc/release/baker-rust.exe }
     steps:
